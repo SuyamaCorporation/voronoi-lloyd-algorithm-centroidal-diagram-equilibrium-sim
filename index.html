@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ボロノイ-ロイドアルゴリズム 収束シミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-950 text-white min-h-screen p-3">
+<h1 class="text-lg font-bold text-center text-violet-300 mt-2 mb-1">ボロノイ-ロイドアルゴリズム</h1>
+<p class="text-xs text-gray-400 text-center mb-3">重心ボロノイ図への収束シミュレーション</p>
+
+<div class="max-w-lg mx-auto">
+
+<!-- Canvas -->
+<div class="bg-gray-900 rounded-xl p-2 mb-3 flex justify-center">
+  <canvas id="voronoiCanvas" width="400" height="400" class="rounded cursor-crosshair" aria-label="ボロノイ図"></canvas>
+</div>
+
+<!-- Controls -->
+<div class="grid grid-cols-2 gap-3 mb-3">
+  <div class="bg-gray-900 rounded-xl p-3">
+    <label class="text-xs text-gray-400 block mb-1" for="n-slider">点の数 N = <span id="n-val" class="text-violet-300 font-bold">15</span></label>
+    <input id="n-slider" type="range" min="5" max="50" step="1" value="15" class="w-full" oninput="document.getElementById('n-val').textContent=this.value" aria-label="点の数">
+  </div>
+  <div class="bg-gray-900 rounded-xl p-3">
+    <p class="text-xs text-gray-400 mb-1">収束エネルギー</p>
+    <div id="energy-display" class="text-xl font-bold text-yellow-300" aria-live="polite">-</div>
+  </div>
+</div>
+
+<div class="flex gap-2 mb-3">
+  <button onclick="addRandom()" class="flex-1 bg-violet-700 hover:bg-violet-600 font-bold py-3 rounded-xl text-sm" aria-label="ランダム点を追加">+ ランダム配置</button>
+  <button onclick="lloydStep()" class="flex-1 bg-indigo-700 hover:bg-indigo-600 font-bold py-3 rounded-xl text-sm" aria-label="1ステップ実行">1ステップ</button>
+</div>
+
+<div class="flex gap-2 mb-3">
+  <button id="auto-btn" onclick="toggleAuto()" class="flex-1 bg-purple-700 hover:bg-purple-600 font-bold py-3 rounded-xl" aria-label="自動実行・停止">▶ 自動実行</button>
+  <span class="bg-gray-900 rounded-xl px-3 flex items-center text-sm text-gray-400">反復 <span id="iter-count" class="ml-1 text-white font-bold" aria-live="polite">0</span></span>
+</div>
+
+<!-- Energy graph -->
+<div class="bg-gray-900 rounded-xl p-3 mb-3">
+  <p class="text-xs text-gray-400 mb-2">収束エネルギー推移</p>
+  <canvas id="energyCanvas" width="400" height="80" class="w-full rounded" aria-label="エネルギー収束グラフ"></canvas>
+</div>
+
+<div class="bg-gray-900 rounded-xl p-3 text-xs text-gray-400 leading-relaxed">
+  <span class="text-gray-200 font-semibold">原理:</span> 各ボロノイ領域の重心に点を移動→新しいボロノイ図を計算を繰り返す。均等分布（重心ボロノイ図）に収束。施設配置最適化・メッシュ生成・科学的可視化に応用。
+</div>
+
+</div>
+
+<script>
+const W=400, H=400;
+let points=[];
+let iterCount=0;
+let energyHistory=[];
+let autoRunning=false;
+let autoId=null;
+
+function colorFromIndex(i, n) {
+  const h=(i/n)*360;
+  return `hsl(${h},70%,55%)`;
+}
+
+function addRandom() {
+  const n=parseInt(document.getElementById('n-slider').value);
+  points=[];
+  for(let i=0;i<n;i++) points.push({ x:20+Math.random()*(W-40), y:20+Math.random()*(H-40) });
+  iterCount=0; energyHistory=[];
+  document.getElementById('iter-count').textContent='0';
+  computeAndDraw();
+}
+
+// Simple Voronoi by pixel scan (Fortune's algorithm approximation)
+function buildVoronoi() {
+  const n=points.length;
+  const owner=new Int16Array(W*H);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    let minD=Infinity, minI=0;
+    for(let i=0;i<n;i++){
+      const d=(x-points[i].x)**2+(y-points[i].y)**2;
+      if(d<minD){minD=d;minI=i;}
+    }
+    owner[y*W+x]=minI;
+  }
+  return owner;
+}
+
+function computeCentroids(owner) {
+  const n=points.length;
+  const sx=new Float64Array(n), sy=new Float64Array(n), cnt=new Float64Array(n);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const i=owner[y*W+x];
+    sx[i]+=x; sy[i]+=y; cnt[i]++;
+  }
+  const centroids=[];
+  for(let i=0;i<n;i++){
+    if(cnt[i]>0) centroids.push({ x:sx[i]/cnt[i], y:sy[i]/cnt[i] });
+    else centroids.push({ x:points[i].x, y:points[i].y });
+  }
+  return centroids;
+}
+
+function computeEnergy(owner) {
+  let e=0;
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const i=owner[y*W+x];
+    e+=(x-points[i].x)**2+(y-points[i].y)**2;
+  }
+  return e/(W*H);
+}
+
+function lloydStep() {
+  const owner=buildVoronoi();
+  const e=computeEnergy(owner);
+  energyHistory.push(e);
+  if(energyHistory.length>60) energyHistory.shift();
+  document.getElementById('energy-display').textContent=Math.round(e).toLocaleString();
+  iterCount++;
+  document.getElementById('iter-count').textContent=iterCount;
+  const centroids=computeCentroids(owner);
+  points=centroids;
+  drawVoronoi(owner);
+  drawEnergyGraph();
+}
+
+function computeAndDraw() {
+  if(points.length===0){addRandom();return;}
+  const owner=buildVoronoi();
+  const e=computeEnergy(owner);
+  document.getElementById('energy-display').textContent=Math.round(e).toLocaleString();
+  drawVoronoi(owner);
+  drawEnergyGraph();
+}
+
+function drawVoronoi(owner) {
+  const canvas=document.getElementById('voronoiCanvas');
+  const ctx=canvas.getContext('2d');
+  const img=ctx.createImageData(W,H);
+  const n=points.length;
+
+  for(let i=0;i<W*H;i++){
+    const oi=owner[i];
+    const h=(oi/n)*360;
+    const [r,g,b]=hsl2rgb(h,60,50);
+    img.data[i*4]=r; img.data[i*4+1]=g; img.data[i*4+2]=b; img.data[i*4+3]=255;
+  }
+
+  // Draw edges (boundary pixels)
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const c=owner[y*W+x];
+    const right=x<W-1?owner[y*W+(x+1)]:c;
+    const down=y<H-1?owner[(y+1)*W+x]:c;
+    if(c!==right||c!==down){ const idx=(y*W+x)*4; img.data[idx]=30;img.data[idx+1]=30;img.data[idx+2]=30; }
+  }
+
+  ctx.putImageData(img,0,0);
+
+  // Draw points
+  points.forEach((p,i)=>{
+    ctx.beginPath(); ctx.arc(p.x,p.y,5,0,Math.PI*2);
+    ctx.fillStyle='white'; ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2);
+    ctx.fillStyle=colorFromIndex(i,n); ctx.fill();
+  });
+}
+
+function drawEnergyGraph() {
+  const canvas=document.getElementById('energyCanvas');
+  const ctx=canvas.getContext('2d');
+  const W2=canvas.width, H2=canvas.height;
+  ctx.fillStyle='#111827'; ctx.fillRect(0,0,W2,H2);
+  if(energyHistory.length<2) return;
+  const maxE=Math.max(...energyHistory);
+  const minE=Math.min(...energyHistory);
+  const range=maxE-minE||1;
+  ctx.strokeStyle='#a78bfa'; ctx.lineWidth=2; ctx.beginPath();
+  energyHistory.forEach((e,i)=>{
+    const x=i/(energyHistory.length-1)*W2;
+    const y=H2-(e-minE)/range*(H2-10)-5;
+    if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  });
+  ctx.stroke();
+  ctx.fillStyle='#6b7280'; ctx.font='9px sans-serif';
+  ctx.fillText('反復→',W2-40,H2-2);
+  ctx.fillText('↑E',2,12);
+}
+
+function hsl2rgb(h,s,l){
+  s/=100;l/=100;
+  const k=n=>(n+h/30)%12,a=s*Math.min(l,1-l),f=n=>l-a*Math.max(-1,Math.min(k(n)-3,Math.min(9-k(n),1)));
+  return[Math.round(f(0)*255),Math.round(f(8)*255),Math.round(f(4)*255)];
+}
+
+function toggleAuto() {
+  autoRunning=!autoRunning;
+  document.getElementById('auto-btn').textContent=autoRunning?'⏸ 停止':'▶ 自動実行';
+  if(autoRunning) autoLoop();
+  else cancelAnimationFrame(autoId);
+}
+
+function autoLoop() {
+  if(!autoRunning) return;
+  lloydStep();
+  autoId=requestAnimationFrame(autoLoop);
+}
+
+// Allow clicking canvas to add point
+document.addEventListener('DOMContentLoaded',()=>{
+  const canvas=document.getElementById('voronoiCanvas');
+  canvas.addEventListener('click',e=>{
+    const r=canvas.getBoundingClientRect();
+    const sx=W/r.width, sy=H/r.height;
+    const x=(e.clientX-r.left)*sx, y=(e.clientY-r.top)*sy;
+    points.push({x,y});
+    iterCount=0; energyHistory=[];
+    document.getElementById('iter-count').textContent='0';
+    computeAndDraw();
+  });
+});
+
+addRandom();
+</script>
+</body>
+</html>
